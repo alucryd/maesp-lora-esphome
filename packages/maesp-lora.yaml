@@ -1,0 +1,24 @@
+# Makerfabs MaESP LoRa board: ESP32-WROVER + two SX1276 radios on one SPI bus.
+# Hardware only -- no radios, no sensors. Every device config starts here, then
+# adds one package per thing it wants to receive.
+#
+# Connectivity (wifi/api/ota) is deliberately NOT here: remote packages cannot
+# contain !secret lookups, so that stays in your local device YAML.
+
+substitutions:
+  spi_clk_pin: GPIO14
+  spi_miso_pin: GPIO12
+  spi_mosi_pin: GPIO13
+
+esp32:
+  variant: esp32
+  framework:
+    advanced:
+      sram1_as_iram: true
+
+psram:
+
+spi:
+  clk_pin: ${spi_clk_pin}
+  miso_pin: ${spi_miso_pin}
+  mosi_pin: ${spi_mosi_pin}

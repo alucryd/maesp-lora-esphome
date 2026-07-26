@@ -1,0 +1,190 @@
+# Bresser Weather Center 7-in-1 / 8-in-1 on 868.3 MHz FSK.
+# Decoding ported from rtl_433's src/rtl_433/devices/bresser_7in1.c
+#
+# Requires fsk-receiver.yaml, which owns the radio. This package contributes
+# only the Bresser side: the protocol's air parameters, the decoder, and the HA
+# device. The values below ARE the protocol -- do not tune them.
+
+substitutions:
+  bresser_name: "Bresser Weather Station"
+
+esphome:
+  devices:
+    - id: bresser
+      name: ${bresser_name}
+
+sx127x:
+  - id: !extend fsk
+    bitrate: 8065
+    deviation: 40kHz
+    bandwidth: 83_3kHz
+    bitsync: true
+    packet_mode: true
+    crc_enable: false
+    rx_floor: -95
+    preamble_detect: 0
+    sync_value: [0x2D, 0xD4]
+    payload_length: 25
+
+    on_packet:
+      then:
+        - lambda: |-
+            // Noise trips the 16-bit sync roughly every 8 s, so keep the raw
+            // dump at VERBOSE. rssi/snr are hardcoded to 0 on the FSK path.
+            ESP_LOGV("bresser", "raw: %s", format_hex_pretty(x).c_str());
+
+            if (x.size() < 25) return;
+            uint8_t msg[25];
+            memcpy(msg, x.data(), 25);
+
+            // Sanity check on the raw (still whitened) message. This and the
+            // digest below reject noise that happened to match the sync word --
+            // expect roughly one every 8 s -- so they log at VERBOSE.
+            if (msg[21] == 0x00) {
+              ESP_LOGV("bresser", "sanity check failed");
+              return;
+            }
+
+            // These fields are NOT whitened.
+            int s_type   = msg[6] >> 4;
+            int nstartup = (msg[6] & 0x08) >> 3;
+
+            // Everything else has a 0xaa whitening.
+            for (uint8_t &b : msg) b ^= 0xaa;
+
+            // LFSR-16 digest, generator 0x8810, key 0xba95, final xor 0x6df1.
+            uint16_t sum = 0, key = 0xba95;
+            for (int k = 2; k < 25; k++) {
+              for (int i = 7; i >= 0; i--) {
+                if ((msg[k] >> i) & 1) sum ^= key;
+                key = (key & 1) ? ((key >> 1) ^ 0x8810) : (key >> 1);
+              }
+            }
+            uint16_t chk = (msg[0] << 8) | msg[1];
+            if ((chk ^ sum) != 0x6df1) {
+              ESP_LOGV("bresser", "digest failed %04x vs %04x (%04x)", chk, sum, chk ^ sum);
+              return;
+            }
+
+            // 1 = 7-in-1 weather, 13 = 8-in-1 weather. Others are air-quality sensors.
+            if (s_type != 1 && s_type != 13) {
+              ESP_LOGD("bresser", "ignoring sensor type %d", s_type);
+              return;
+            }
+
+            // NB: do not name a local "id" -- it collides with ESPHome's id() substitution.
+            int sensor_id = (msg[2] << 8) | msg[3];
+            int flags = msg[15] & 0x0f;
+            bool battery_low = (flags & 0x06) == 0x06;
+            ESP_LOGD("bresser", "id=%04x startup=%d battery_ok=%d", sensor_id, !nstartup, !battery_low);
+
+            // All values are BCD nibbles.
+            int wdir     = (msg[4] >> 4) * 100 + (msg[4] & 0x0f) * 10 + (msg[5] >> 4);
+            int wgst_raw = (msg[7] >> 4) * 100 + (msg[7] & 0x0f) * 10 + (msg[8] >> 4);
+            int wavg_raw = (msg[8] & 0x0f) * 100 + (msg[9] >> 4) * 10 + (msg[9] & 0x0f);
+            int rain_raw = (msg[10] >> 4) * 100000 + (msg[10] & 0x0f) * 10000 + (msg[11] >> 4) * 1000
+                         + (msg[11] & 0x0f) * 100 + (msg[12] >> 4) * 10 + (msg[12] & 0x0f);
+            int temp_raw = (msg[14] >> 4) * 100 + (msg[14] & 0x0f) * 10 + (msg[15] >> 4);
+            int humidity = (msg[16] >> 4) * 10 + (msg[16] & 0x0f);
+            int lght_raw = (msg[17] >> 4) * 100000 + (msg[17] & 0x0f) * 10000 + (msg[18] >> 4) * 1000
+                         + (msg[18] & 0x0f) * 100 + (msg[19] >> 4) * 10 + (msg[19] & 0x0f);
+            int uv_raw   = (msg[20] >> 4) * 100 + (msg[20] & 0x0f) * 10 + (msg[21] >> 4);
+
+            float temp_c = (temp_raw > 600 ? temp_raw - 1000 : temp_raw) * 0.1f;
+
+            id(bresser_temperature).publish_state(temp_c);
+            id(bresser_humidity).publish_state(humidity);
+            id(bresser_wind_gust).publish_state(wgst_raw * 0.1f);
+            id(bresser_wind_avg).publish_state(wavg_raw * 0.1f);
+            id(bresser_wind_dir).publish_state(wdir);
+            id(bresser_rain).publish_state(rain_raw * 0.1f);
+            id(bresser_light).publish_state(lght_raw);
+            id(bresser_uv).publish_state(uv_raw * 0.1f);
+            id(bresser_battery_low).publish_state(battery_low);
+
+sensor:
+  - platform: template
+    id: bresser_temperature
+    device_id: bresser
+    name: "Temperature"
+    device_class: temperature
+    state_class: measurement
+    unit_of_measurement: "°C"
+    accuracy_decimals: 1
+    update_interval: never
+
+  - platform: template
+    id: bresser_humidity
+    device_id: bresser
+    name: "Humidity"
+    device_class: humidity
+    state_class: measurement
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+    update_interval: never
+
+  - platform: template
+    id: bresser_wind_gust
+    device_id: bresser
+    name: "Wind Gust"
+    device_class: wind_speed
+    state_class: measurement
+    unit_of_measurement: "m/s"
+    accuracy_decimals: 1
+    update_interval: never
+
+  - platform: template
+    id: bresser_wind_avg
+    device_id: bresser
+    name: "Wind Speed"
+    device_class: wind_speed
+    state_class: measurement
+    unit_of_measurement: "m/s"
+    accuracy_decimals: 1
+    update_interval: never
+
+  - platform: template
+    id: bresser_wind_dir
+    device_id: bresser
+    name: "Wind Direction"
+    state_class: measurement
+    unit_of_measurement: "°"
+    icon: mdi:compass
+    accuracy_decimals: 0
+    update_interval: never
+
+  - platform: template
+    id: bresser_rain
+    device_id: bresser
+    name: "Rain"
+    device_class: precipitation
+    state_class: total_increasing
+    unit_of_measurement: "mm"
+    accuracy_decimals: 1
+    update_interval: never
+
+  - platform: template
+    id: bresser_light
+    device_id: bresser
+    name: "Illuminance"
+    device_class: illuminance
+    state_class: measurement
+    unit_of_measurement: "lx"
+    accuracy_decimals: 0
+    update_interval: never
+
+  - platform: template
+    id: bresser_uv
+    device_id: bresser
+    name: "UV Index"
+    state_class: measurement
+    icon: mdi:weather-sunny
+    accuracy_decimals: 1
+    update_interval: never
+
+binary_sensor:
+  - platform: template
+    id: bresser_battery_low
+    device_id: bresser
+    name: "Battery Low"
+    device_class: battery

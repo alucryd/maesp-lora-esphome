@@ -1,0 +1,32 @@
+# LoRa radio on the MaESP LoRa board (U2, RFM92/93 / SX1276).
+#
+# Radio hardware only: pins, band, and the RX-mode workaround. Air parameters
+# (spreading factor, bandwidth, coding rate, sync word) belong to whatever
+# protocol you are receiving, so a device package such as moisture-decoder.yaml
+# attaches those with `- id: !extend lora`.
+#
+# Include once, alongside at least one LoRa device package.
+
+substitutions:
+  lora_frequency: 868MHz # EU 868 ISM band
+  lora_cs_pin: GPIO32
+  lora_rst_pin: GPIO33
+  lora_dio0_pin: GPIO36
+
+esphome:
+  # Same SLEEP -> STDBY -> RX workaround as the FSK radio; see fsk-receiver.yaml.
+  on_boot:
+    - priority: -100
+      then:
+        - sx127x.set_mode_standby: lora
+        - delay: 10ms
+        - sx127x.set_mode_rx: lora
+
+sx127x:
+  - id: lora
+    cs_pin: ${lora_cs_pin}
+    rst_pin: ${lora_rst_pin}
+    dio0_pin: ${lora_dio0_pin}
+    frequency: ${lora_frequency}
+    modulation: LORA
+    rx_start: true

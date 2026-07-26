@@ -1,0 +1,33 @@
+# FSK radio on the MaESP LoRa board (U4, RFM95/98 / SX1276).
+#
+# Radio hardware only: pins, band, and the RX-mode workaround. It carries no
+# protocol settings and decodes nothing on its own -- a device package such as
+# bresser-station.yaml attaches those with `- id: !extend fsk`.
+#
+# Include once, alongside at least one FSK device package.
+
+substitutions:
+  fsk_frequency: 868.3MHz # EU 868 ISM band
+  fsk_cs_pin: GPIO25
+  fsk_rst_pin: GPIO2
+  fsk_dio0_pin: GPIO35
+
+esphome:
+  # configure() ends with set_mode_sleep() -> write config -> set_mode_rx(),
+  # i.e. SLEEP straight to RX, which the SX1276 does not allow (it has to pass
+  # through STDBY/FS). Force a legal transition once everything is up.
+  on_boot:
+    - priority: -100
+      then:
+        - sx127x.set_mode_standby: fsk
+        - delay: 10ms
+        - sx127x.set_mode_rx: fsk
+
+sx127x:
+  - id: fsk
+    cs_pin: ${fsk_cs_pin}
+    rst_pin: ${fsk_rst_pin}
+    dio0_pin: ${fsk_dio0_pin}
+    frequency: ${fsk_frequency}
+    modulation: FSK
+    rx_start: true

@@ -1,0 +1,57 @@
+# Soil-moisture node protocol: LoRa air parameters, the packet decoder and the
+# id -> sensor routing map shared by the whole node fleet.
+#
+# Requires lora-receiver.yaml, which owns the radio. Include this ONCE if you
+# have at least one node, then moisture-sensor.yaml once per physical node.
+#
+# The air parameters must match the node firmware
+# (arduino/moisture-sensor.ino). Override the substitutions only if you
+# reflash the nodes to match.
+
+substitutions:
+  moisture_bandwidth: 125_0kHz
+  moisture_coding_rate: CR_4_7
+  moisture_spreading_factor: 9
+
+# node id -> {temp, hum, moi, bat}, populated by each moisture-sensor's on_boot.
+globals:
+  - id: nodes
+    type: std::map<uint16_t, std::array<esphome::sensor::Sensor *, 4>>
+    restore_value: no
+
+sx127x:
+  - id: !extend lora
+    bandwidth: ${moisture_bandwidth}
+    coding_rate: ${moisture_coding_rate}
+    spreading_factor: ${moisture_spreading_factor}
+    preamble_size: 8
+    sync_value: 0x12 # RadioLib default (private network)
+    crc_enable: true # RadioLib enables TX CRC by default
+
+    on_packet:
+      then:
+        - lambda: |-
+            // 8-byte little-endian packet from arduino/moisture-sensor.ino:
+            // uint16 id, int16 temp(0.1C), uint8 hum(%), uint8 moi(%), uint16 bat(mV)
+            if (x.size() != 8) {
+              ESP_LOGW("moisture", "unexpected packet size %u", (unsigned) x.size());
+              return;
+            }
+            uint16_t nid    = x[0] | (uint16_t(x[1]) << 8);
+            int16_t  tempdc = (int16_t)(x[2] | (uint16_t(x[3]) << 8));
+            uint8_t  hum    = x[4];
+            uint8_t  moi    = x[5];
+            uint16_t batmv  = x[6] | (uint16_t(x[7]) << 8);
+            ESP_LOGD("moisture", "rssi=%d snr=%.1f id=%u temp=%.1f hum=%u moi=%u bat=%umV",
+                     rssi, snr, nid, tempdc / 10.0f, hum, moi, batmv);
+
+            auto it = id(nodes).find(nid);
+            if (it == id(nodes).end()) {
+              ESP_LOGW("moisture", "packet from unregistered node id %u", nid);
+              return;
+            }
+            auto &s = it->second;
+            s[0]->publish_state(tempdc / 10.0f);
+            s[1]->publish_state(hum);
+            s[2]->publish_state(moi);
+            s[3]->publish_state(batmv / 1000.0f);

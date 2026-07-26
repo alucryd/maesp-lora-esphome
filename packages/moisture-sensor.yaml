@@ -1,0 +1,202 @@
+# Reusable definition for ONE LoRa soil-moisture node. Include once per
+# physical node; requires moisture-decoder.yaml (which owns the decoder and the
+# routing map) to be included exactly once alongside it.
+#
+# vars:
+#   node_id      - must match NODE_ID in that node's firmware
+#                  (arduino/moisture-sensor.ino): decimal, no leading zeros
+#   node_name    - the Home Assistant sub-device name
+#   moisture_min - starting value for the "Minimum Moisture" number (optional)
+#   moisture_max - starting value for the "Maximum Moisture" number (optional)
+# See the README for a complete device config.
+#
+# The thresholds are exposed as editable number entities, so these two vars
+# only seed them on a node's first boot -- afterwards Home Assistant holds the
+# authoritative value. Tune from HA, not from here.
+
+# Generic starting points -- the ideal band is per plant and per substrate.
+defaults:
+  moisture_min: 30
+  moisture_max: 60
+
+esphome:
+  # Appears as its own device in Home Assistant.
+  devices:
+    - id: node_${node_id}
+      name: ${node_name}
+
+  # Register this node's sensors into the shared routing map so the radio's
+  # on_packet handler can publish to them by id. Pointers exist at build time,
+  # so any priority works.
+  on_boot:
+    - priority: 200
+      then:
+        - lambda: |-
+            id(nodes)[${node_id}] = {
+              id(node_${node_id}_temp), id(node_${node_id}_hum),
+              id(node_${node_id}_moi),  id(node_${node_id}_bat) };
+
+    # Republish the last reading held in flash. A node only transmits once an
+    # hour, so without this every reboot blanks its entities for up to an hour.
+    # Priority -100 runs last, well after the global has been restored.
+    # Untouched slots stay NAN and are skipped, so a node that has never
+    # reported still reads unknown rather than 0.
+    - priority: -100
+      then:
+        - lambda: |-
+            auto &st = id(node_${node_id}_last);
+            if (!std::isnan(st[0])) id(node_${node_id}_temp).publish_state(st[0]);
+            if (!std::isnan(st[1])) id(node_${node_id}_hum).publish_state(st[1]);
+            if (!std::isnan(st[2])) id(node_${node_id}_moi).publish_state(st[2]);
+            if (!std::isnan(st[3])) id(node_${node_id}_bat).publish_state(st[3]);
+
+# Last known reading {temp, hum, moi, bat}, survives a reboot. The battery
+# percentage is derived from bat by the copy platform, so it follows for free.
+globals:
+  - id: node_${node_id}_last
+    type: std::array<float, 4>
+    restore_value: true
+    initial_value: "{NAN, NAN, NAN, NAN}"
+
+sensor:
+  - platform: template
+    id: node_${node_id}_temp
+    name: "Temperature"
+    device_id: node_${node_id}
+    device_class: temperature
+    state_class: measurement
+    unit_of_measurement: "°C"
+    accuracy_decimals: 1
+    update_interval: never
+    on_value:
+      - lambda: id(node_${node_id}_last)[0] = x;
+
+  - platform: template
+    id: node_${node_id}_hum
+    name: "Humidity"
+    device_id: node_${node_id}
+    device_class: humidity
+    state_class: measurement
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+    update_interval: never
+    on_value:
+      - lambda: id(node_${node_id}_last)[1] = x;
+
+  - platform: template
+    id: node_${node_id}_moi
+    name: "Soil Moisture"
+    device_id: node_${node_id}
+    state_class: measurement
+    unit_of_measurement: "%"
+    icon: mdi:water-percent
+    accuracy_decimals: 0
+    update_interval: never
+    on_value:
+      - lambda: id(node_${node_id}_last)[2] = x;
+
+  # Raw pack voltage transmitted by the firmware.
+  - platform: template
+    id: node_${node_id}_bat
+    name: "Battery Voltage"
+    device_id: node_${node_id}
+    device_class: voltage
+    state_class: measurement
+    unit_of_measurement: "V"
+    accuracy_decimals: 2
+    update_interval: never
+    on_value:
+      - lambda: id(node_${node_id}_last)[3] = x;
+
+  # State of charge derived from voltage via a 2S NiMH discharge curve
+  # (2x AAA, 1.2V nominal/cell -> ~2.4V pack, cutoff ~1.0V/cell = 2.0V).
+  # NiMH is very flat, so voltage-based SoC is approximate -- tune these points
+  # from real drain data. calibrate_linear/method: exact interpolates linearly
+  # between points, so the curve lives here (once) with no node reflash.
+  - platform: copy
+    source_id: node_${node_id}_bat
+    id: node_${node_id}_soc
+    name: "Battery"
+    device_id: node_${node_id}
+    device_class: battery
+    state_class: measurement
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+    filters:
+      - calibrate_linear:
+          method: exact
+          datapoints:
+            - 2.00 -> 0
+            - 2.15 -> 5
+            - 2.25 -> 15
+            - 2.35 -> 30
+            - 2.40 -> 45
+            - 2.45 -> 60
+            - 2.50 -> 72
+            - 2.60 -> 85
+            - 2.70 -> 95
+            - 2.80 -> 100
+      - clamp:
+          min_value: 0
+          max_value: 100
+
+# The ideal band, editable from Home Assistant. entity_category: config files
+# these under the device's Configuration section rather than among the
+# readings. restore_value keeps an edit across reboots, so moisture_min/max in
+# the YAML are only the value this node starts life with -- once you have moved
+# a slider in HA, that stored value wins and re-flashing will not reset it.
+number:
+  - platform: template
+    id: node_${node_id}_moi_min
+    name: "Minimum Moisture"
+    device_id: node_${node_id}
+    entity_category: config
+    icon: mdi:water-minus
+    unit_of_measurement: "%"
+    optimistic: true
+    restore_value: true
+    initial_value: ${moisture_min}
+    min_value: 0
+    max_value: 100
+    step: 1
+
+  - platform: template
+    id: node_${node_id}_moi_max
+    name: "Maximum Moisture"
+    device_id: node_${node_id}
+    entity_category: config
+    icon: mdi:water-plus
+    unit_of_measurement: "%"
+    optimistic: true
+    restore_value: true
+    initial_value: ${moisture_max}
+    min_value: 0
+    max_value: 100
+    step: 1
+
+binary_sensor:
+  # Ideal-band alerts, compared against the numbers above so they re-evaluate
+  # the moment you change a threshold in HA. device_class: problem renders as
+  # Problem/OK, ready to hang an automation or notification off. Both stay
+  # "unknown" until the node's first packet rather than falsely reporting OK.
+  - platform: template
+    id: node_${node_id}_too_dry
+    name: "Too Dry"
+    device_id: node_${node_id}
+    device_class: problem
+    lambda: |-
+      const float moi = id(node_${node_id}_moi).state;
+      const float min = id(node_${node_id}_moi_min).state;
+      if (std::isnan(moi) || std::isnan(min)) return {};
+      return moi < min;
+
+  - platform: template
+    id: node_${node_id}_too_wet
+    name: "Too Wet"
+    device_id: node_${node_id}
+    device_class: problem
+    lambda: |-
+      const float moi = id(node_${node_id}_moi).state;
+      const float max = id(node_${node_id}_moi_max).state;
+      if (std::isnan(moi) || std::isnan(max)) return {};
+      return moi > max;
