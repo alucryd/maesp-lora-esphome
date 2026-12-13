@@ -12,6 +12,7 @@ esphome:
   devices:
     - id: bresser
       name: ${bresser_name}
+      relation: via
 
 sx127x:
   - id: !extend fsk

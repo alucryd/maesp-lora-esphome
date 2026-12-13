@@ -24,6 +24,7 @@ esphome:
   devices:
     - id: node_${node_id}
       name: ${node_name}
+      relation: via
 
   # Register this node's sensors into the shared routing map so the radio's
   # on_packet handler can publish to them by id. Pointers exist at build time,
