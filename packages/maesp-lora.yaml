@@ -15,6 +15,7 @@ esp32:
   framework:
     advanced:
       sram1_as_iram: true
+      flash_chip: gd
 
 psram:
 
